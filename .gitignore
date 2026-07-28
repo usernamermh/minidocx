@@ -1,0 +1,17 @@
+# Local dependency/runtime caches
+node_modules/
+.dotnet/
+.cargo-home/
+.playwright-cli/
+
+# Generated frontend and desktop application output
+dist/
+release/
+
+# Local temporary/download artifacts
+*.tmp
+*.zip
+
+# OS/editor metadata
+.DS_Store
+Thumbs.db
