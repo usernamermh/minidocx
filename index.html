@@ -10,7 +10,17 @@
         <label>页面 <select id="page-preset"><option value="210x297">A4（210 × 297 mm）</option><option value="148x210">A5（148 × 210 mm）</option><option value="216x279">Letter（216 × 279 mm）</option><option value="custom">自定义</option></select></label>
         <label id="page-custom-fields" hidden>宽 <input id="page-width" type="number" min="50" max="1000" step="1" /> mm　高 <input id="page-height" type="number" min="50" max="1000" step="1" /> mm</label>
         <span class="control-divider"></span>
-        <button id="collapse-body" class="plain-button">折叠全部正文</button><button id="expand-body" class="plain-button">展开全部正文</button>
+        <button id="body-fold-toggle" class="plain-button" type="button" aria-pressed="false">折叠全部正文</button>
+        <button id="navigation-toggle" class="plain-button" type="button" aria-pressed="false">收起导航</button>
+        <button id="find-replace-toggle" class="plain-button" type="button" aria-expanded="false">查找替换</button>
+        <div id="find-replace-panel" class="find-replace-panel" hidden>
+          <input id="find-text" type="search" placeholder="查找" aria-label="查找文本" />
+          <input id="replace-text" type="text" placeholder="替换为" aria-label="替换文本" />
+          <button id="find-previous" class="plain-button" type="button" title="上一个匹配">上一个</button>
+          <button id="find-next" class="plain-button" type="button" title="下一个匹配">下一个</button>
+          <button id="replace-current" class="plain-button" type="button">替换</button>
+          <button id="replace-all" class="accent-button" type="button">全部替换</button>
+        </div>
       </section>
       <div class="workspace">
         <aside class="navigation-panel">
@@ -27,7 +37,7 @@
           </section>
           <footer class="panel-footer"><span id="monitor-state">资源监控：待命</span><button id="resource-clean" type="button">清理</button></footer>
         </aside>
-        <section class="editor-stage"><div class="page-meta"><span id="document-status">本地草稿：未保存为 DOCX</span><span id="word-count">0 字</span></div><article id="editor" class="document-page" contenteditable="true" role="textbox" aria-multiline="true"><p>点击这里开始编辑。</p></article></section>
+        <section class="editor-stage"><div class="page-meta"><span id="document-status">草稿 · 未保存</span><span id="word-count">0 字</span></div><article id="editor" class="document-page" contenteditable="true" role="textbox" aria-multiline="true"><p>点击这里开始编辑。</p></article></section>
       </div>
     </main>
     <script type="module" src="/src/main.ts"></script>
