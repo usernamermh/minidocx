@@ -27,9 +27,31 @@ def qn(local_name: str) -> str:
     return f"{{{WORD_NAMESPACE}}}{local_name}"
 
 
+def paragraph_text(paragraph: ET.Element) -> str:
+    """Extract visible paragraph text in document order.
+
+    ``w:br`` and ``w:cr`` (line breaks inside one paragraph) become ``\\n``,
+    ``w:tab`` becomes a tab, and the hyphen variants keep their characters, so
+    intra-paragraph layout survives the read.
+    """
+    parts = []
+    for node in paragraph.iter():
+        if node.tag == qn("t"):
+            parts.append(node.text or "")
+        elif node.tag in (qn("br"), qn("cr")):
+            parts.append("\n")
+        elif node.tag == qn("tab"):
+            parts.append("\t")
+        elif node.tag == qn("noBreakHyphen"):
+            parts.append("\u2011")
+        elif node.tag == qn("softHyphen"):
+            parts.append("\u00ad")
+    return "".join(parts)
+
+
 def paragraph_block(paragraph: ET.Element, style_levels: dict[str, int]) -> dict:
     """Map one OOXML paragraph into the supported editor vocabulary."""
-    text = "".join(node.text or "" for node in paragraph.iter(qn("t")))
+    text = paragraph_text(paragraph)
     style = paragraph.find("./" + qn("pPr") + "/" + qn("pStyle"))
     style_id = style.get(qn("val"), "") if style is not None else ""
     lowered_style_id = style_id.lower().replace(" ", "")
@@ -55,9 +77,44 @@ def table_block(table: ET.Element) -> dict:
     for row in table.findall(qn("tr")):
         cells = []
         for cell in row.findall(qn("tc")):
-            cells.append("\n".join("".join(node.text or "" for node in paragraph.iter(qn("t"))) for paragraph in cell.findall(qn("p"))))
+            cells.append("\n".join(paragraph_text(paragraph) for paragraph in cell.findall(qn("p"))))
         rows.append(cells)
-    return {"kind": "table", "rows": rows}
+    block = {"kind": "table", "rows": rows}
+    grid = table.find(qn("tblGrid"))
+    if grid is not None and rows:
+        widths = []
+        for grid_col in grid.findall(qn("gridCol")):
+            width = grid_col.get(qn("w"))
+            if width is None or not width.isdigit():
+                widths.clear()
+                break
+            widths.append(round(int(width) * 96 / 1440))
+        if widths and len(widths) == len(rows[0]):
+            block["widths"] = widths
+    heights = []
+    for row in table.findall(qn("tr")):
+        properties = row.find(qn("trPr"))
+        height = properties.find(qn("trHeight")) if properties is not None else None
+        if height is None:
+            heights.append(None)
+            continue
+        value = height.get(qn("val"))
+        heights.append(round(int(value) * 96 / 1440) if value is not None and value.isdigit() else None)
+    if any(h is not None for h in heights):
+        block["heights"] = heights
+    return block
+
+
+def add_paragraph_with_breaks(container, text, style=None):
+    """Add a paragraph and write embedded newlines as real Word line breaks."""
+    paragraph = container.add_paragraph(style=style)
+    run = paragraph.add_run()
+    lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for index, line in enumerate(lines):
+        if index > 0:
+            run.add_break()
+        run.add_text(line)
+    return paragraph
 
 
 def read_docx_file(source: Path) -> dict:
@@ -108,7 +165,9 @@ def read_docx_file(source: Path) -> dict:
 def write_docx_file(payload_file: Path, destination: Path) -> dict:
     """Write the supported editor model and atomically replace the target."""
     from docx import Document
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
     from docx.shared import Mm
+    from docx.shared import Twips
 
     payload = json.loads(payload_file.read_text(encoding="utf-8"))
     document = Document()
@@ -124,21 +183,40 @@ def write_docx_file(payload_file: Path, destination: Path) -> dict:
             column_count = max(1, max((len(row) for row in rows), default=1))
             table = document.add_table(rows=len(rows), cols=column_count)
             table.style = "Table Grid"
+            widths = block.get("widths") if isinstance(block.get("widths"), list) else []
+            heights = block.get("heights") if isinstance(block.get("heights"), list) else []
+            for column_index, width in enumerate(widths[:column_count]):
+                try:
+                    table.columns[column_index].width = Twips(max(1, min(20000, round(float(width) * 1440 / 96))))
+                except (TypeError, ValueError):
+                    pass
             for row_index, row in enumerate(rows):
                 for column_index, value in enumerate(row[:column_count]):
-                    table.cell(row_index, column_index).text = str(value)
+                    cell = table.cell(row_index, column_index)
+                    cell.text = str(value)
+                    # Editor text in a table must always read as body copy,
+                    # never as a heading or another inherited style.
+                    for paragraph in cell.paragraphs:
+                        paragraph.style = document.styles["Normal"]
+                if row_index < len(heights) and heights[row_index] is not None:
+                    try:
+                        row_height = Twips(max(1, min(60000, round(float(heights[row_index]) * 1440 / 96))))
+                        table.rows[row_index].height = row_height
+                        table.rows[row_index].height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+                    except (TypeError, ValueError):
+                        pass
             continue
         if block.get("kind") == "list":
             list_style = "List Number" if block.get("ordered") else "List Bullet"
             for item in block.get("items", []):
-                document.add_paragraph(str(item), style=list_style)
+                add_paragraph_with_breaks(document, str(item), style=list_style)
             continue
         text = str(block.get("text", ""))
         if block.get("kind") == "heading":
             level = max(1, min(6, int(block.get("level", 1))))
-            document.add_heading(text, level=level)
+            add_paragraph_with_breaks(document, text, style=f"Heading {level}")
         else:
-            document.add_paragraph(text, style="Normal")
+            add_paragraph_with_breaks(document, text, style="Normal")
     document.core_properties.title = str(payload.get("title", ""))
     destination.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary_name = tempfile.mkstemp(prefix=".neon-docx-", suffix=".tmp", dir=str(destination.parent))

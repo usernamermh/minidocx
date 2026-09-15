@@ -103,6 +103,40 @@ button { cursor: pointer; }
 .find-replace-panel input { width: 148px; }
 .find-replace-panel .plain-button, .find-replace-panel .accent-button { padding: 6px 9px; white-space: nowrap; }
 
+.table-panel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 8px);
+  left: 18px;
+  display: grid;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid #38516f;
+  border-radius: 9px;
+  background: #101a34;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, .35);
+}
+.table-panel[hidden] { display: none; }
+.table-insert-row, .table-edit-row { display: flex; align-items: center; gap: 7px; }
+.table-insert-row input { width: 54px; }
+.table-panel .plain-button, .table-panel .accent-button { padding: 6px 9px; white-space: nowrap; }
+.table-panel button:disabled { color: #5d6e8c; border-color: #263253; background: #0d1427; cursor: default; }
+.table-markdown-row { display: grid; gap: 6px; }
+.table-markdown-row textarea {
+  width: 340px;
+  min-height: 64px;
+  resize: vertical;
+  padding: 6px 8px;
+  color: #e9f4ff;
+  border: 1px solid #33466f;
+  border-radius: 6px;
+  outline: 0;
+  background: #101933;
+  font: 12px/1.45 Consolas, "Courier New", monospace;
+}
+.table-markdown-row .plain-button, .table-markdown-row .accent-button { justify-self: start; }
+.table-section-label { color: #8fa5cb; font-size: .74rem; }
+
 .workspace { display: grid; grid-template-columns: 292px minmax(0, 1fr); min-height: 0; }
 .workspace.navigation-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
 .workspace.navigation-collapsed .navigation-panel { overflow: hidden; border-right-color: transparent; opacity: 0; pointer-events: none; }
@@ -117,8 +151,42 @@ button { cursor: pointer; }
 }
 
 .navigation-section { display: flex; flex-direction: column; min-height: 0; padding: 15px 14px 10px; }
-.navigation-section:first-child { flex: 1 1 54%; border-bottom: 1px solid #263253; }
-.secondary-section { flex: 1 1 46%; }
+.navigation-section:first-child { flex: 1 1 var(--primary-nav-height, 54%); }
+.secondary-section { flex: 1 1 var(--secondary-nav-height, 46%); }
+
+
+.nav-divider {
+  flex: 0 0 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  background: #0b1229;
+  border-top: 1px solid #263253;
+  border-bottom: 1px solid #263253;
+  touch-action: none;
+  user-select: none;
+}
+
+.nav-divider::before {
+  content: "";
+  width: 26px;
+  height: 3px;
+  border-radius: 2px;
+  background: #38516f;
+  transition: background .15s ease;
+}
+
+.nav-divider:hover::before,
+.nav-divider:focus-visible::before,
+.nav-divider.is-dragging::before {
+  background: #6be7ff;
+}
+
+.nav-divider:focus-visible {
+  outline: 1px solid rgba(107, 231, 255, .7);
+  outline-offset: -1px;
+}
 
 .panel-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; color: #cdeaff; font-weight: 700; }
 .panel-title span:last-child { color: #8fa5cb; font-size: .74rem; }
@@ -304,15 +372,26 @@ button { cursor: pointer; }
   line-height: 1.68; /* 统一为原独立正文段落的较大实际视觉间距 */
   white-space: pre-wrap; /* 保留导入时规范化出的真实换行 */
 }
+.document-page p:empty {
+  min-height: 1.68em; /* 空段落（空行）保持正文行高，重开后不会塌成 0 高度 */
+}
 .document-page table { 
   width: 100%; 
+  max-width: 100%; /* 表格最大宽度不超过正文实际可写宽度 */
   margin: 10px 0; 
   border-collapse: collapse; 
+  table-layout: fixed; /* 拖拽列宽时只调整相邻两列，其他竖线保持不动 */
 }
 .document-page td { 
   padding: 6px 10px; 
   border: 1px solid #3a5a7a; /* 表格边框调柔和 */
   color: #d0e0f0;
+  font-size: 1em; /* 表格文字强制按正文呈现 */
+  font-weight: 400;
+  line-height: 1.68;
+  white-space: pre-wrap; /* 保留单元格内的真实换行 */
+  overflow-wrap: anywhere;
+  height: 1.48em; /* 空单元格也保持一行正文的最小高度，内容更多时行会自动撑高 */
 }
 .document-page th {
   padding: 6px 10px;
@@ -320,6 +399,11 @@ button { cursor: pointer; }
   background: #1a2f44; /* 表头背景增加区分度 */
   color: #b8e2ff;
   font-weight: 600;
+}
+/* 双击单词后高亮全部相同单词，提亮以便快速定位 */
+::highlight(word-highlight) {
+  background-color: rgba(255, 198, 92, .52);
+  color: inherit;
 }
 .body-folded { 
   display: none !important; 

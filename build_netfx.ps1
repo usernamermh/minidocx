@@ -16,7 +16,7 @@ try {
     $compilerArguments = @(
         "/nologo",
         "/target:winexe",
-        ("/out:" + (Join-Path $releaseDirectory "MiniDocxNext.exe")),
+        ("/out:" + (Join-Path $releaseDirectory "MiniDocx-reorder.exe")),
         "/reference:System.Windows.Forms.dll",
         "/reference:System.Drawing.dll",
         ("/reference:" + (Join-Path $webViewLibrary "Microsoft.Web.WebView2.Core.dll")),

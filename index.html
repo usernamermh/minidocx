@@ -12,6 +12,7 @@
         <span class="control-divider"></span>
         <button id="body-fold-toggle" class="plain-button" type="button" aria-pressed="false">折叠全部正文</button>
         <button id="navigation-toggle" class="plain-button" type="button" aria-pressed="false">收起导航</button>
+        <button id="table-toggle" class="plain-button" type="button" aria-expanded="false">表格</button>
         <button id="find-replace-toggle" class="plain-button" type="button" aria-expanded="false">查找替换</button>
         <div id="find-replace-panel" class="find-replace-panel" hidden>
           <input id="find-text" type="search" placeholder="查找" aria-label="查找文本" />
@@ -20,6 +21,27 @@
           <button id="find-next" class="plain-button" type="button" title="下一个匹配">下一个</button>
           <button id="replace-current" class="plain-button" type="button">替换</button>
           <button id="replace-all" class="accent-button" type="button">全部替换</button>
+        </div>
+        <div id="table-panel" class="table-panel" hidden>
+          <div class="table-insert-row">
+            <label>行 <input id="table-rows" type="number" min="1" max="20" step="1" value="3" aria-label="表格行数" /></label>
+            <label>列 <input id="table-columns" type="number" min="1" max="10" step="1" value="3" aria-label="表格列数" /></label>
+            <button id="table-insert" class="accent-button" type="button">插入表格</button>
+          </div>
+          <div class="table-edit-row" role="group" aria-label="表格编辑">
+            <button id="table-row-above" class="plain-button" type="button">上方加行</button>
+            <button id="table-row-below" class="plain-button" type="button">下方加行</button>
+            <button id="table-column-left" class="plain-button" type="button">左侧加列</button>
+            <button id="table-column-right" class="plain-button" type="button">右侧加列</button>
+            <button id="table-row-remove" class="plain-button" type="button">删除行</button>
+            <button id="table-column-remove" class="plain-button" type="button">删除列</button>
+            <button id="table-delete" class="plain-button" type="button">删除表格</button>
+          </div>
+          <div class="table-markdown-row">
+            <span class="table-section-label">Markdown 转表格</span>
+            <textarea id="table-markdown" rows="3" spellcheck="false" placeholder="| 列1 | 列2 |&#10;| --- | --- |&#10;| 内容A | 内容B |" aria-label="Markdown 表格"></textarea>
+            <button id="table-markdown-insert" class="accent-button" type="button">转为表格</button>
+          </div>
         </div>
       </section>
       <div class="workspace">
@@ -30,6 +52,7 @@
             <button id="nav-scope-toggle" class="branch-toggle" type="button" aria-pressed="false">仅显示当前分支：关</button>
             <nav id="outline" class="outline" aria-label="主导航"></nav>
           </section>
+          <div id="nav-divider" class="nav-divider" role="separator" aria-orientation="horizontal" aria-label="调整主导航与次导航高度" aria-valuemin="15" aria-valuemax="85" aria-valuenow="54" tabindex="0"></div>
           <section class="navigation-section secondary-section">
             <div class="panel-title"><span>次导航</span><span id="secondary-caption"></span></div>
             <div class="range-row"><label>从 <select id="secondary-min"></select></label><label>到 <select id="secondary-max"></select></label></div>
