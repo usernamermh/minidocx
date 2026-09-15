@@ -2,6 +2,8 @@
 
 `NEON DOCX` 是面向 Windows 的轻量本地文档编辑器。它使用 WinForms + WebView2 承载原生 TypeScript 编辑界面，目标是以低资源占用提供专注、可靠、可扩展的文档编辑体验。
 
+![NEON DOCX 界面预览](docs/images/Snipaste_2026-09-15_16-18-51.jpg)
+
 ## 当前产品能力
 
 - 赛博朋克风格的沉浸式编辑工作台。
