@@ -415,3 +415,82 @@ button { cursor: pointer; }
   box-shadow: 0 0 0 2px rgba(104, 234, 255, .38);
   transition: background .18s ease, box-shadow .18s ease;
 }
+
+/* 代码块 */
+.document-page .code-block {
+  margin: 10px 0;
+  border: 1px solid #2a3f5c;
+  border-radius: 8px;
+  background: #0a1023;
+  overflow: hidden;
+}
+.code-block-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #111a33;
+  border-bottom: 1px solid #2a3f5c;
+  cursor: pointer;
+  user-select: none;
+}
+.code-block-header:hover { background: #162038; }
+.code-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid #33466f;
+  border-radius: 4px;
+  background: #1a2744;
+  color: #7ee8ff;
+  font-size: 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.code-fold-btn:hover { border-color: #6be7ff; color: #fff; }
+.code-lang-label {
+  color: #8fa5cb;
+  font-size: .72rem;
+  letter-spacing: .5px;
+  text-transform: uppercase;
+}
+.code-content {
+  padding: 10px;
+  font: 13px/1.6 Consolas, "Courier New", monospace;
+  color: #c8daf0;
+  white-space: pre;
+  overflow: auto;
+  max-height: 400px;
+  transition: max-height .2s ease;
+  outline: none;
+}
+.code-content:focus { background: rgba(110, 232, 255, .04); }
+.code-content.collapsed { max-height: 0; padding: 0; overflow: hidden; }
+.code-line {
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  align-items: start;
+  gap: 8px;
+  min-height: 1.5em;
+}
+.code-line-num {
+  padding: 0 6px 0 0;
+  color: #4a6a8a;
+  text-align: right;
+  user-select: none;
+  cursor: pointer;
+  border-right: 1px solid #1e2d45;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+.code-line-num:hover { color: #7ee8ff; background: rgba(110, 232, 255, .08); }
+.code-line-text {
+  padding: 0 8px;
+  white-space: pre;
+  outline: none;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}

@@ -6,7 +6,8 @@ import { findWordOccurrences } from "./lib/word-highlight";
 type TextBlock = { kind: "heading" | "paragraph"; level: number; text: string };
 type TableBlock = { kind: "table"; rows: string[][]; widths?: number[]; heights?: (number | null)[] };
 type ListBlock = { kind: "list"; ordered: boolean; items: string[] };
-type EditorBlock = TextBlock | TableBlock | ListBlock;
+type CodeBlock = { kind: "code"; text: string };
+type EditorBlock = TextBlock | TableBlock | ListBlock | CodeBlock;
 type PageSize = { widthMm: number; heightMm: number };
 type NativeBridge = { openDocx: () => Promise<string>; openDocxAtPath: (path: string) => Promise<string>; openDocxInNewWindow: () => Promise<string>; initialDocumentPath: () => Promise<string>; setWindowTitle: (path: string) => Promise<void>; saveDocx: (payload: string, destinationPath: string) => Promise<string>; runtimeStats: () => Promise<string>; cleanupGlobalResources: () => Promise<string> };
 type OutlineItem = { heading: HTMLElement; level: number; index: number; text: string };
@@ -211,13 +212,17 @@ function documentBlocks(): EditorBlock[] {
       const table = node as HTMLTableElement;
       const rows = [...table.querySelectorAll("tr")].map((row) => [...row.querySelectorAll("th,td")].map((cell) => blockText(cell)));
       const widths = table.rows[0] ? Array.from(table.rows[0].cells, (cell) => Math.round(cell.getBoundingClientRect().width)) : [];
-      // Auto rows follow their tallest cell; only rows the user dragged keep
-      // an explicit height, so editing content grows/shrinks rows freely.
       const heights = Array.from(table.rows, (row) => (row.dataset.userHeight === "1" ? Math.round(row.getBoundingClientRect().height) : null));
       return [{ kind: "table", rows, widths, heights }];
     }
     if (tag === "ul" || tag === "ol") return [{ kind: "list", ordered: tag === "ol", items: [...node.querySelectorAll(":scope > li")].map((item) => blockText(item)) }];
     if (/^h[1-6]$/.test(tag)) return [{ kind: "heading", level: Number(tag.slice(1)), text: blockText(node) }];
+    if (tag === "div" && node.classList.contains("code-block")) {
+      const lines = [...node.querySelectorAll(".code-line-text")].map((span) => {
+        return (span as HTMLElement).textContent ?? "";
+      });
+      return [{ kind: "code", text: lines.join("\n") }];
+    }
     return [{ kind: "paragraph", level: 0, text: blockText(node) }];
   });
 }
@@ -447,6 +452,10 @@ function editorBlockForNode(node: Node | null): HTMLElement | null {
 function syncStyleSelectorToCursor(fallbackBlock: HTMLElement | null = null): void {
   const block = currentEditorBlock() ?? fallbackBlock;
   if (!styleSelector || !block) return;
+  if (block.classList.contains("code-block")) {
+    styleSelector.value = "code";
+    return;
+  }
   const tag = block.tagName.toLowerCase();
   if (["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(tag)) styleSelector.value = tag;
 }
@@ -501,6 +510,7 @@ function convertBlockStyle(block: HTMLElement, targetStyle: string, range: Range
 function setStyle(): void {
   if (!styleSelector || !editor) return;
   const targetStyle = styleSelector.value;
+  if (targetStyle === "code") { convertToCodeBlock(); return; }
   if (!["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(targetStyle)) return;
   applyingStyle = true;
   try {
@@ -523,7 +533,7 @@ function setStyle(): void {
   }
   syncStyleSelectorToCursor();
 }
-function renderStyleSelector(): void { if (!styleSelector) return; styleSelector.replaceChildren(...[["p","正文"],["h1","一级标题"],["h2","二级标题"],["h3","三级标题"],["h4","四级标题"],["h5","五级标题"],["h6","六级标题"]].map(([value, label]) => { const option = document.createElement("option"); option.value = value; option.textContent = label; return option; })); }
+function renderStyleSelector(): void { if (!styleSelector) return; styleSelector.replaceChildren(...[["p","正文"],["h1","一级标题"],["h2","二级标题"],["h3","三级标题"],["h4","四级标题"],["h5","五级标题"],["h6","六级标题"],["code","代码"]].map(([value, label]) => { const option = document.createElement("option"); option.value = value; option.textContent = label; return option; })); }
 function createTable(rows: string[][], widths?: number[], heights?: (number | null)[]): HTMLTableElement {
   const table = document.createElement("table");
   const body = document.createElement("tbody");
@@ -548,6 +558,61 @@ function createTable(rows: string[][], widths?: number[], heights?: (number | nu
   return table;
 }
 function createList(ordered: boolean, items: string[]): HTMLElement { const list = document.createElement(ordered ? "ol" : "ul"); items.forEach((value) => { const item = document.createElement("li"); item.textContent = value; list.append(item); }); return list; }
+
+function createCodeBlock(text: string): HTMLDivElement {
+  const block = document.createElement("div");
+  block.className = "code-block";
+  // 标题栏
+  const header = document.createElement("div");
+  header.className = "code-block-header";
+  const foldBtn = document.createElement("span");
+  foldBtn.className = "code-fold-btn";
+  foldBtn.textContent = "▸";
+  const langLabel = document.createElement("span");
+  langLabel.className = "code-lang-label";
+  langLabel.textContent = "code";
+  header.append(foldBtn, langLabel);
+  // 内容区
+  const content = document.createElement("div");
+  content.className = "code-content collapsed";
+  const lines = text.split("\n");
+  lines.forEach((lineText, idx) => {
+    const lineEl = document.createElement("div");
+    lineEl.className = "code-line";
+    const indent = detectIndent(lineText);
+    lineEl.dataset.indent = String(indent);
+    const num = document.createElement("span");
+    num.className = "code-line-num";
+    num.textContent = String(idx + 1);
+    num.setAttribute("contenteditable", "false");
+    num.style.userSelect = "none";
+    const txt = document.createElement("span");
+    txt.className = "code-line-text";
+    txt.contentEditable = "true";
+    txt.textContent = lineText;
+    lineEl.append(num, txt);
+    // 行号点击：折叠相同或更深缩进的行
+    num.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const clickedIndent = parseInt(lineEl.dataset.indent!);
+      const isFolded = lineEl.classList.contains("folded");
+      content.querySelectorAll(".code-line").forEach((l) => {
+        const lIndent = parseInt((l as HTMLElement).dataset.indent!);
+        if (lIndent >= clickedIndent) {
+          l.classList.toggle("folded", !isFolded);
+        }
+      });
+    });
+    content.append(lineEl);
+  });
+  // 标题栏点击：整体折叠/展开
+  header.addEventListener("click", () => {
+    content.classList.toggle("collapsed");
+    foldBtn.textContent = content.classList.contains("collapsed") ? "▸" : "▾";
+  });
+  block.append(header, content);
+  return block;
+}
 function tableResizeHit(event: MouseEvent): { mode: "column" | "row"; table: HTMLTableElement; index: number; edge: "left" | "right" | "top" | "bottom"; cell: HTMLTableCellElement; row: HTMLTableRowElement } | null {
   if (!editor) return null;
   const target = event.target instanceof Element ? event.target.closest("table") : null;
@@ -764,18 +829,103 @@ function syncTableControls(): void {
     else button.title = "请先点击表格内的单元格";
   });
 }
-function refresh(): void { normalizeHeadingPresentation(); updateWordCount(); applyBodyFolding(); syncBodyFoldToggle(); refreshNavigation(); scheduleSave(); }
+
+// ---- 代码块功能 ----
+function detectIndent(text: string): number {
+  const match = text.match(/^(\s*)/);
+  return match ? match[1].length : 0;
+}
+
+function rebuildCodeBlocks(): void {
+  if (!editor) return;
+  const children = Array.from(editor.children) as HTMLElement[];
+  let i = 0;
+  while (i < children.length) {
+    const node = children[i];
+    if (node.classList.contains("code-block")) { i++; continue; }
+    const tag = node.tagName.toLowerCase();
+    if (tag !== "p") { i++; continue; }
+    const text = node.textContent ?? "";
+    const firstIndent = detectIndent(text);
+    if (firstIndent < 2) { i++; continue; }
+    const codeLines: string[] = [];
+    let j = i;
+    while (j < children.length) {
+      const child = children[j];
+      if (child.classList.contains("code-block")) break;
+      const childTag = child.tagName.toLowerCase();
+      if (childTag !== "p") break;
+      const childText = child.textContent ?? "";
+      if (detectIndent(childText) < 1) break;
+      codeLines.push(childText);
+      j++;
+    }
+    if (codeLines.length < 2) { i++; continue; }
+    const block = createCodeBlock(codeLines.join("\n"));
+    for (let k = i; k < j; k++) { children[k].remove(); }
+    editor.insertBefore(block, children[i] ?? null);
+    i = j;
+  }
+}
+
+function convertToCodeBlock(): void {
+  if (!editor) return;
+  const block = currentEditorBlock();
+  if (!block || block.classList.contains("code-block")) return;
+  const tag = block.tagName.toLowerCase();
+  if (tag !== "p") return;
+  const text = block.textContent ?? "";
+  const lines = text.split("\n").filter(l => l.trim().length > 0);
+  // 只要有内容就转换，不再强制要求缩进
+  if (lines.length < 1) return;
+  const blockEl = createCodeBlock(text);
+  block.replaceWith(blockEl);
+  refresh();
+}
+function refresh(): void { normalizeHeadingPresentation(); updateWordCount(); applyBodyFolding(); syncBodyFoldToggle(); refreshNavigation(); scheduleSave(); rebuildCodeBlocks(); }
 function refreshAfterEditorInput(): void {
   const block = currentEditorBlock();
   normalizeHeadingPresentation();
   updateWordCount();
   applyBodyFolding();
+  rebuildCodeBlocks();
   // Normal body typing must not rebuild either navigation panel. Rebuild only
   // when the edited block is a heading, so heading text still stays in sync.
   if (block && headingLevel(block) > 0) refreshNavigation();
   scheduleSave();
 }
-async function openDocx(path?: string): Promise<void> { const bridge = nativeBridge(); if (!bridge || !editor) return setStatus("桌面桥接不可用"); try { const response = await (path ? bridge.openDocxAtPath(path) : bridge.openDocx()); if (!response) return; const parsed = JSON.parse(response) as { blocks?: EditorBlock[]; page?: PageSize; path?: string }; if (!parsed.blocks?.length) throw new Error("文档没有可编辑区块"); editor.replaceChildren(...parsed.blocks.map((block) => { if (block.kind === "table") return createTable(block.rows, block.widths, block.heights); if (block.kind === "list") return createList(block.ordered, block.items); const element = document.createElement(block.kind === "heading" ? `h${Math.min(6, Math.max(1, block.level))}` : "p"); element.textContent = normalizeImportedText(block.text); return element; })); clearWordHighlight(); page = parsed.page ?? page; documentPath = parsed.path ?? null; setDocumentWindowTitle(documentPath); activePrimary = null; activeHeading = null; allBodyCollapsed = false; editor.scrollTop = 0; applyPage(); refresh(); setStatus("已打开"); } catch (error) { setStatus(`打开失败：${error instanceof Error ? error.message : "未知错误"}`); } }
+async function openDocx(path?: string): Promise<void> {
+  const bridge = nativeBridge();
+  if (!bridge || !editor) return setStatus("桌面桥接不可用");
+  try {
+    const response = await (path ? bridge.openDocxAtPath(path) : bridge.openDocx());
+    if (!response) return;
+    const parsed = JSON.parse(response) as { blocks?: EditorBlock[]; page?: PageSize; path?: string };
+    if (!parsed.blocks?.length) throw new Error("文档没有可编辑区块");
+    const elements = parsed.blocks.map((block) => {
+      if (block.kind === "table") return createTable(block.rows, block.widths, block.heights);
+      if (block.kind === "list") return createList(block.ordered, block.items);
+      if (block.kind === "code") return createCodeBlock(block.text);
+      const element = document.createElement(block.kind === "heading" ? `h${Math.min(6, Math.max(1, block.level))}` : "p");
+      element.textContent = normalizeImportedText(block.text);
+      return element;
+    });
+    editor.replaceChildren(...elements);
+    clearWordHighlight();
+    page = parsed.page ?? page;
+    documentPath = parsed.path ?? null;
+    setDocumentWindowTitle(documentPath);
+    activePrimary = null;
+    activeHeading = null;
+    allBodyCollapsed = false;
+    editor.scrollTop = 0;
+    applyPage();
+    refresh();
+    setStatus("已打开");
+  } catch (error) {
+    setStatus(`打开失败：${error instanceof Error ? error.message : "未知错误"}`);
+  }
+}
 async function saveDocx(): Promise<void> { const bridge = nativeBridge(); if (!bridge) return setStatus("桌面桥接不可用"); try { setStatus("正在保存…"); const response = await bridge.saveDocx(JSON.stringify({ blocks: documentBlocks(), page }), documentPath ?? ""); if (!response) return; const parsed = JSON.parse(response) as { saved?: string }; documentPath = parsed.saved ?? documentPath; setDocumentWindowTitle(documentPath); setStatus("已保存"); } catch (error) { setStatus(`保存失败：${error instanceof Error ? error.message : "未知错误"}`); } }
 async function openDocxInNewWindow(): Promise<void> { const bridge = nativeBridge(); if (!bridge) return setStatus("桌面桥接不可用"); try { const response = await bridge.openDocxInNewWindow(); if (!response) return; setStatus("已在新窗口打开"); } catch (error) { setStatus(`新窗口打开失败：${error instanceof Error ? error.message : "未知错误"}`); } }
 async function openInitialDocx(): Promise<void> { const path = await nativeBridge()?.initialDocumentPath(); if (path) await openDocx(path); }
@@ -958,6 +1108,29 @@ editorStage?.addEventListener("pointerdown", (event) => {
 });
 const webviewEvents = (window as Window & { chrome?: { webview?: { addEventListener?: (type: string, listener: (event: MessageEvent<{ type?: string; data?: { systemCpuPercent: number; systemMemoryUsedBytes: number; systemMemoryTotalBytes: number } }>) => void) => void } } }).chrome?.webview;
 webviewEvents?.addEventListener?.("message", (event) => { if (event.data?.type !== "runtime-stats" || !event.data.data) return; receivedResourceHeartbeat = true; showResourceStats(event.data.data); });
-document.addEventListener("keydown", (event) => { if (!event.ctrlKey) return; if (event.key.toLowerCase() === "s") { event.preventDefault(); void saveDocx(); } if (event.key === "ArrowUp" || event.key === "ArrowDown") { const selection = window.getSelection(); const range = selection?.rangeCount ? selection.getRangeAt(0) : null; const headings = range && editor ? [...editor.children].filter((child): child is HTMLElement => headingLevel(child) > 0 && range.intersectsNode(child)) : []; if (!headings.length) return; event.preventDefault(); headings.forEach((heading) => { const next = Math.max(1, Math.min(6, headingLevel(heading) + (event.key === "ArrowUp" ? -1 : 1))); if (next === headingLevel(heading)) return; const replacement = document.createElement(`h${next}`); replacement.append(...heading.childNodes); heading.replaceWith(replacement); }); refresh(); } });
+document.addEventListener("keydown", (event) => {
+  if (!event.ctrlKey) return;
+  if (event.key.toLowerCase() === "s") { event.preventDefault(); void saveDocx(); }
+  if (event.key.toLowerCase() === "c" && event.shiftKey) {
+    event.preventDefault();
+    convertToCodeBlock();
+    return;
+  }
+  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const headings = range && editor ? [...editor.children].filter((child): child is HTMLElement => headingLevel(child) > 0 && range.intersectsNode(child)) : [];
+    if (!headings.length) return;
+    event.preventDefault();
+    headings.forEach((heading) => {
+      const next = Math.max(1, Math.min(6, headingLevel(heading) + (event.key === "ArrowUp" ? -1 : 1)));
+      if (next === headingLevel(heading)) return;
+      const replacement = document.createElement(`h${next}`);
+      replacement.append(...heading.childNodes);
+      heading.replaceWith(replacement);
+    });
+    refresh();
+  }
+});
 
 renderStyleSelector(); syncRangeControls(); restoreDraft(); applyNavSplit(); syncNavigationToggle(); applyPage(); refresh(); syncTableControls(); void openInitialDocx(); void refreshResources(); window.setInterval(() => void refreshResources(), 10000);
