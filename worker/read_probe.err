@@ -1,0 +1,4 @@
+  File "E:\proj_docx2\worker\docx_worker.py", line 123
+    return paragraphdef add_paragraph_with_breaks(container, text, style=None):
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^
+SyntaxError: invalid syntax

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMarkdownTable } from "./markdown-table";
+import { looksLikeMarkdownTable, parseMarkdownTable } from "./markdown-table";
 
 describe("parseMarkdownTable", () => {
   it("parses a GFM table and drops the separator row", () => {
@@ -24,6 +24,17 @@ describe("parseMarkdownTable", () => {
     ]);
   });
 
+  it("strips inline Markdown style markers from cells", () => {
+    expect(
+      parseMarkdownTable(
+        "| **粗体** | *斜体* | _斜体_ | ~~删除~~ | `代码` |\n| --- | --- | --- | --- | --- |\n| snake_case | 2 * 3 | __粗体__ | 普通 | 文本 |",
+      ),
+    ).toEqual([
+      ["粗体", "斜体", "斜体", "删除", "代码"],
+      ["snake_case", "2 * 3", "粗体", "普通", "文本"],
+    ]);
+  });
+
   it("keeps empty cells and pads ragged rows", () => {
     expect(parseMarkdownTable("| A | B | C |\n| 1 | 2 |")).toEqual([
       ["A", "B", "C"],
@@ -43,6 +54,22 @@ describe("parseMarkdownTable", () => {
       ["H1", "H2"],
       ["X", "Y"],
     ]);
+  });
+
+  it("detects a pasted GFM table with aligned separator cells", () => {
+    const pasted = [
+      "| 分层维度 | 报告内容 | 为什么重要 |",
+      "| :--- | :--- | :--- |",
+      "| **单次调用 vs. 多次调用** | 分开报告准确率 | 多调用是主要失分点 |",
+    ].join("\n");
+    expect(looksLikeMarkdownTable(pasted)).toBe(true);
+    expect(parseMarkdownTable(pasted)).toHaveLength(2);
+  });
+
+  it("does not mistake plain pipes or code for a table", () => {
+    expect(looksLikeMarkdownTable("普通文字，没有表格")).toBe(false);
+    expect(looksLikeMarkdownTable("a | b\nc | d")).toBe(false);
+    expect(looksLikeMarkdownTable("| --- | --- |")).toBe(false);
   });
 
   it("parses indented tables with blank lines between every row", () => {

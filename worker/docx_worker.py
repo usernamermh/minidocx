@@ -8,8 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Pt
+from docx.shared import RGBColor
+from docx.shared import Twips
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -49,37 +55,126 @@ def paragraph_text(paragraph: ET.Element) -> str:
     return "".join(parts)
 
 
+def paragraph_runs(paragraph: ET.Element) -> list | None:
+    """Split a paragraph into colored text runs.
+
+    Returns ``None`` when nothing in the paragraph carries an explicit color, so
+    plain documents keep the compact ``text``-only payload.  Adjacent runs with
+    the same color are merged to keep the JSON small.
+    """
+    runs: list[dict] = []
+    color = None
+
+    def add(text: str, run_color: str | None) -> None:
+        if not text:
+            return
+        if runs and runs[-1].get("color") == run_color:
+            runs[-1]["text"] += text
+            return
+        runs.append({"text": text} if run_color is None else {"text": text, "color": run_color})
+
+    for node in paragraph.iter():
+        if node.tag == qn("r"):
+            color = run_color(node)
+        elif node.tag == qn("t"):
+            add(node.text or "", color)
+        elif node.tag in (qn("br"), qn("cr")):
+            add("\n", color)
+        elif node.tag == qn("tab"):
+            add("\t", color)
+        elif node.tag == qn("noBreakHyphen"):
+            add("\u2011", color)
+        elif node.tag == qn("softHyphen"):
+            add("\u00ad", color)
+    if not any(run.get("color") for run in runs):
+        return None
+    return runs
+
+
+def run_color(run: ET.Element) -> str | None:
+    """Read the explicit ``w:rPr/w:color`` value of one run as ``#rrggbb``."""
+    properties = run.find(qn("rPr"))
+    color = properties.find(qn("color")) if properties is not None else None
+    if color is None:
+        return None
+    value = color.get(qn("val"))
+    if value is None or len(value) != 6:
+        return None
+    try:
+        int(value, 16)
+    except ValueError:
+        return None
+    return "#" + value.lower()
+
+
 def paragraph_block(paragraph: ET.Element, style_levels: dict[str, int]) -> dict:
     """Map one OOXML paragraph into the supported editor vocabulary."""
     text = paragraph_text(paragraph)
     style = paragraph.find("./" + qn("pPr") + "/" + qn("pStyle"))
     style_id = style.get(qn("val"), "") if style is not None else ""
     lowered_style_id = style_id.lower().replace(" ", "")
+    if "codeblock" in lowered_style_id or style_id.lower().startswith("code"):
+        return {"kind": "code", "text": text}
+    # Code blocks written by this editor use a shaded monospace paragraph
+    # (no named style), so recognize them by that visual marker.
+    ppr = paragraph.find(qn("pPr"))
+    if ppr is not None and ppr.find(qn("shd")) is not None:
+        run = paragraph.find(qn("r"))
+        rpr = run.find(qn("rPr")) if run is not None else None
+        if rpr is not None and rpr.find(qn("rFonts")) is not None:
+            return {"kind": "code", "text": text}
+    lowered_style_id = style_id.lower().replace(" ", "")
     if "listbullet" in lowered_style_id:
-        return {"kind": "list-item", "ordered": False, "text": text}
+        return with_runs({"kind": "list-item", "ordered": False, "text": text}, paragraph)
     if "listnumber" in lowered_style_id:
-        return {"kind": "list-item", "ordered": True, "text": text}
+        return with_runs({"kind": "list-item", "ordered": True, "text": text}, paragraph)
     level = style_levels.get(style_id)
     if level is None and style_id.lower().startswith("heading"):
         suffix = style_id[7:].strip()
         level = int(suffix) if suffix.isdigit() else None
     elif level is None and style_id.startswith("L") and style_id[1:].isdigit():
         level = int(style_id[1:]) + 1
-    return {
-        "kind": "heading" if level and 1 <= level <= 6 else "paragraph",
-        "level": level if level and 1 <= level <= 6 else 0,
-        "text": text,
-    }
+    return with_runs(
+        {
+            "kind": "heading" if level and 1 <= level <= 6 else "paragraph",
+            "level": level if level and 1 <= level <= 6 else 0,
+            "text": text,
+        },
+        paragraph,
+    )
+
+
+def with_runs(block: dict, paragraph: ET.Element) -> dict:
+    runs = paragraph_runs(paragraph)
+    if runs is not None:
+        block["runs"] = runs
+    return block
 
 
 def table_block(table: ET.Element) -> dict:
     rows = []
+    row_runs = []
+    colored = False
     for row in table.findall(qn("tr")):
         cells = []
+        cell_runs = []
         for cell in row.findall(qn("tc")):
-            cells.append("\n".join(paragraph_text(paragraph) for paragraph in cell.findall(qn("p"))))
+            paragraphs = cell.findall(qn("p"))
+            text = "\n".join(paragraph_text(paragraph) for paragraph in paragraphs)
+            cells.append(text)
+            # Only single-paragraph cells can carry runs: a multi-paragraph cell
+            # would need a newline between runs, which the editor model does not use.
+            runs = paragraph_runs(paragraphs[0]) if len(paragraphs) == 1 else None
+            if runs is not None and "".join(run["text"] for run in runs) == text:
+                cell_runs.append(runs)
+                colored = True
+            else:
+                cell_runs.append(None)
         rows.append(cells)
+        row_runs.append(cell_runs)
     block = {"kind": "table", "rows": rows}
+    if colored:
+        block["rowRuns"] = row_runs
     grid = table.find(qn("tblGrid"))
     if grid is not None and rows:
         widths = []
@@ -105,15 +200,81 @@ def table_block(table: ET.Element) -> dict:
     return block
 
 
-def add_paragraph_with_breaks(container, text, style=None):
-    """Add a paragraph and write embedded newlines as real Word line breaks."""
-    paragraph = container.add_paragraph(style=style)
+
+def add_code_block(document, text):
+    """Write a code block as one shaded paragraph; embedded newlines become line breaks.
+
+    Uses the built-in "Normal" paragraph plus explicit shading and monospace font so
+    no external Word style (e.g. CodeBlock) is required.
+    """
+    paragraph = document.add_paragraph()
+    paragraph.paragraph_format.left_indent = Twips(240)
+    paragraph.paragraph_format.right_indent = Twips(240)
+    shading = OxmlElement("w:shd")
+    shading.attrib["{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val"] = "clear"
+    shading.attrib["{http://schemas.openxmlformats.org/wordprocessingml/2006/main}color"] = "auto"
+    shading.attrib["{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fill"] = "F2F2F2"
+    paragraph._p.get_or_add_pPr().append(shading)
     run = paragraph.add_run()
+    run.font.name = "Consolas"
+    run.font.size = Pt(9)
     lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
     for index, line in enumerate(lines):
         if index > 0:
             run.add_break()
         run.add_text(line)
+    return paragraph
+
+
+def normalize_runs(text: str, runs) -> list[dict]:
+    """Validate the run list sent by the editor; fall back to one plain run.
+
+    Colour runs are a rendering aid, never content: anything that does not add
+    up exactly to ``text`` is discarded instead of risking a changed document.
+    """
+    normalized_text = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    if not isinstance(runs, list) or not runs:
+        return [{"text": normalized_text}]
+    result: list[dict] = []
+    for run in runs:
+        if not isinstance(run, dict):
+            return [{"text": normalized_text}]
+        value = str(run.get("text", ""))
+        color = None
+        if run.get("color") is not None:
+            match = re.fullmatch(r"#([0-9a-fA-F]{6})", str(run.get("color")))
+            if match is None:
+                return [{"text": normalized_text}]
+            color = match.group(1).upper()
+        if not value:
+            continue
+        if result and result[-1].get("color") == color:
+            result[-1]["text"] += value
+        else:
+            result.append({"text": value, "color": color} if color else {"text": value})
+    if "".join(run["text"] for run in result) != normalized_text:
+        return [{"text": normalized_text}]
+    return result
+
+
+def write_run(paragraph, text: str, color: str | None = None):
+    """One Word run; embedded newlines become real line breaks."""
+    run = paragraph.add_run()
+    if color:
+        run.font.color.rgb = RGBColor.from_string(color)
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        if index > 0:
+            run.add_break()
+        run.add_text(line)
+    return run
+
+
+def add_paragraph_with_breaks(container, text, style=None, runs=None):
+    """Add a paragraph and write embedded newlines as real Word line breaks."""
+    paragraph = container.add_paragraph(style=style)
+    for spec in normalize_runs(text, runs):
+        write_run(paragraph, spec["text"], spec.get("color"))
     return paragraph
 
 
@@ -146,10 +307,15 @@ def read_docx_file(source: Path) -> dict:
         if block.get("kind") == "list-item":
             if blocks and blocks[-1].get("kind") == "list" and blocks[-1].get("ordered") == block["ordered"]:
                 blocks[-1]["items"].append(block["text"])
+                blocks[-1]["itemRuns"].append(block.get("runs"))
             else:
-                blocks.append({"kind": "list", "ordered": block["ordered"], "items": [block["text"]]})
+                blocks.append({"kind": "list", "ordered": block["ordered"], "items": [block["text"]], "itemRuns": [block.get("runs")]})
         else:
             blocks.append(block)
+    # 列表里没有任何彩色文字时不必传 itemRuns，保持和旧版一致的载荷。
+    for block in blocks:
+        if block.get("kind") == "list" and not any(block.get("itemRuns", [])):
+            block.pop("itemRuns", None)
     page = {"widthMm": 210, "heightMm": 297}
     section = body.find(qn("sectPr"))
     size = section.find(qn("pgSz")) if section is not None else None
@@ -166,7 +332,10 @@ def write_docx_file(payload_file: Path, destination: Path) -> dict:
     """Write the supported editor model and atomically replace the target."""
     from docx import Document
     from docx.enum.table import WD_ROW_HEIGHT_RULE
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
     from docx.shared import Mm
+    from docx.shared import Pt
     from docx.shared import Twips
 
     payload = json.loads(payload_file.read_text(encoding="utf-8"))
@@ -185,15 +354,25 @@ def write_docx_file(payload_file: Path, destination: Path) -> dict:
             table.style = "Table Grid"
             widths = block.get("widths") if isinstance(block.get("widths"), list) else []
             heights = block.get("heights") if isinstance(block.get("heights"), list) else []
+            row_runs = block.get("rowRuns") if isinstance(block.get("rowRuns"), list) else []
             for column_index, width in enumerate(widths[:column_count]):
                 try:
                     table.columns[column_index].width = Twips(max(1, min(20000, round(float(width) * 1440 / 96))))
                 except (TypeError, ValueError):
                     pass
             for row_index, row in enumerate(rows):
+                cells_runs = row_runs[row_index] if row_index < len(row_runs) and isinstance(row_runs[row_index], list) else []
                 for column_index, value in enumerate(row[:column_count]):
                     cell = table.cell(row_index, column_index)
-                    cell.text = str(value)
+                    runs = cells_runs[column_index] if column_index < len(cells_runs) else None
+                    if runs:
+                        paragraph = cell.paragraphs[0]
+                        for extra in cell.paragraphs[1:]:
+                            extra._element.getparent().remove(extra._element)
+                        for spec in normalize_runs(str(value), runs):
+                            write_run(paragraph, spec["text"], spec.get("color"))
+                    else:
+                        cell.text = str(value)
                     # Editor text in a table must always read as body copy,
                     # never as a heading or another inherited style.
                     for paragraph in cell.paragraphs:
@@ -206,17 +385,22 @@ def write_docx_file(payload_file: Path, destination: Path) -> dict:
                     except (TypeError, ValueError):
                         pass
             continue
+        if block.get("kind") == "code":
+            add_code_block(document, str(block.get("text", "")))
+            continue
         if block.get("kind") == "list":
             list_style = "List Number" if block.get("ordered") else "List Bullet"
-            for item in block.get("items", []):
-                add_paragraph_with_breaks(document, str(item), style=list_style)
+            item_runs = block.get("itemRuns") if isinstance(block.get("itemRuns"), list) else []
+            for index, item in enumerate(block.get("items", [])):
+                runs = item_runs[index] if index < len(item_runs) else None
+                add_paragraph_with_breaks(document, str(item), style=list_style, runs=runs)
             continue
         text = str(block.get("text", ""))
         if block.get("kind") == "heading":
             level = max(1, min(6, int(block.get("level", 1))))
-            add_paragraph_with_breaks(document, text, style=f"Heading {level}")
+            add_paragraph_with_breaks(document, text, style=f"Heading {level}", runs=block.get("runs"))
         else:
-            add_paragraph_with_breaks(document, text, style="Normal")
+            add_paragraph_with_breaks(document, text, style="Normal", runs=block.get("runs"))
     document.core_properties.title = str(payload.get("title", ""))
     destination.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary_name = tempfile.mkstemp(prefix=".neon-docx-", suffix=".tmp", dir=str(destination.parent))

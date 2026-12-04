@@ -17,7 +17,9 @@ namespace MiniDocx.Desktop
         private const string AppHost = "app.localhost";
         private readonly WebView2 webView = new WebView2 { Dock = DockStyle.Fill };
         private readonly Timer monitorTimer = new Timer { Interval = 2000 };
-        private readonly string initialDocumentPath;
+        private string initialDocumentPath;
+        private DocumentOwnership documentOwnership;
+        private bool documentLoaded;
         private static ulong lastIdle;
         private static ulong lastTotal;
 
@@ -33,11 +35,39 @@ namespace MiniDocx.Desktop
             Shown += async delegate { await LoadFrontendAsync(); };
         }
 
+        internal bool PrepareInitialDocument()
+        {
+            if (string.IsNullOrWhiteSpace(initialDocumentPath)) return true;
+            initialDocumentPath = DocumentOwnership.NormalizePath(initialDocumentPath);
+            return DocumentOwnership.TryAcquire(initialDocumentPath, Handle, out documentOwnership);
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == DocumentOwnership.ActivationMessage)
+            {
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                if (Visible) { BringToFront(); Activate(); }
+            }
+            base.WndProc(ref message);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && documentOwnership != null)
+            {
+                documentOwnership.Dispose();
+                documentOwnership = null;
+            }
+            base.Dispose(disposing);
+        }
+
         private async Task LoadFrontendAsync()
         {
             var distPath = FindDistPath();
             if (distPath == null)
             {
+                ReleaseUnloadedDocument();
                 ShowError("Frontend build was not found. Run the project build first.");
                 return;
             }
@@ -55,6 +85,7 @@ namespace MiniDocx.Desktop
             }
             catch (Exception exception)
             {
+                ReleaseUnloadedDocument();
                 ShowError("WebView2 could not start: " + exception.Message);
             }
         }
@@ -73,6 +104,11 @@ namespace MiniDocx.Desktop
         {
             monitorTimer.Stop();
             monitorTimer.Dispose();
+            if (documentOwnership != null)
+            {
+                documentOwnership.Dispose();
+                documentOwnership = null;
+            }
             base.OnFormClosed(e);
         }
 
@@ -81,14 +117,35 @@ namespace MiniDocx.Desktop
             using (var dialog = new OpenFileDialog { Filter = "Word document (*.docx)|*.docx", Title = "Open DOCX" })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return "";
-                return RunWorker(string.Format("--read-docx \"{0}\"", dialog.FileName));
+                return OpenDocxAtPathFromBridge(dialog.FileName);
             }
         }
 
         public string OpenDocxAtPathFromBridge(string documentPath)
         {
-            if (string.IsNullOrWhiteSpace(documentPath) || !File.Exists(documentPath)) throw new FileNotFoundException("DOCX file was not found.", documentPath);
-            return RunWorker(string.Format("--read-docx \"{0}\"", documentPath));
+            var absolutePath = DocumentOwnership.NormalizePath(documentPath);
+            if (OwnsDocument(absolutePath) && documentLoaded)
+            {
+                DocumentOwnership.Activate(Handle, Process.GetCurrentProcess().Id);
+                return ActivatedResult(absolutePath);
+            }
+            DocumentOwnership candidate = null;
+            var pendingInitial = OwnsDocument(absolutePath);
+            if (!pendingInitial && !DocumentOwnership.TryAcquire(absolutePath, Handle, out candidate)) return ActivatedResult(absolutePath);
+            try
+            {
+                if (!File.Exists(absolutePath)) throw new FileNotFoundException("DOCX file was not found.", absolutePath);
+                var result = RunWorker(string.Format("--read-docx \"{0}\"", absolutePath));
+                CommitDocument(candidate);
+                candidate = null;
+                return result;
+            }
+            catch
+            {
+                if (pendingInitial) ReleaseUnloadedDocument();
+                throw;
+            }
+            finally { if (candidate != null) candidate.Dispose(); }
         }
 
         public string OpenDocxInNewWindowFromBridge()
@@ -96,23 +153,48 @@ namespace MiniDocx.Desktop
             using (var dialog = new OpenFileDialog { Filter = "Word document (*.docx)|*.docx", Title = "Open DOCX in a new window" })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return "";
-                Process.Start(new ProcessStartInfo
+                var absolutePath = DocumentOwnership.NormalizePath(dialog.FileName);
+                if (OwnsDocument(absolutePath))
                 {
-                    FileName = Application.ExecutablePath,
-                    Arguments = "--open \"" + dialog.FileName.Replace("\"", "\\\"") + "\"",
-                    UseShellExecute = true,
-                });
-                return "{\"opened\":\"" + EscapeJson(Path.GetFullPath(dialog.FileName)) + "\"}";
+                    DocumentOwnership.Activate(Handle, Process.GetCurrentProcess().Id);
+                    return ActivatedResult(absolutePath);
+                }
+                var activated = Program.OpenDocumentWindow(absolutePath);
+                return activated ? ActivatedResult(absolutePath) : "{\"opened\":\"" + EscapeJson(absolutePath) + "\"}";
             }
         }
 
         public string InitialDocumentPathFromBridge() { return initialDocumentPath ?? ""; }
 
-        public void SetWindowTitleFromBridge(string documentPath)
+        public void SetWindowTitleFromBridge(string documentPath, bool isDirty)
         {
-            if (!string.IsNullOrWhiteSpace(documentPath)) Text = Path.GetFullPath(documentPath);
+            Text = (string.IsNullOrWhiteSpace(documentPath) ? "轻文档" : DocumentOwnership.NormalizePath(documentPath)) + (isDirty ? "（未保存）" : "");
         }
 
+        private bool OwnsDocument(string absolutePath)
+        {
+            return documentOwnership != null && string.Equals(documentOwnership.Path, absolutePath, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void CommitDocument(DocumentOwnership candidate)
+        {
+            if (candidate != null)
+            {
+                var previous = documentOwnership;
+                documentOwnership = candidate;
+                if (previous != null) previous.Dispose();
+            }
+            documentLoaded = true;
+        }
+
+        private void ReleaseUnloadedDocument()
+        {
+            if (documentLoaded || documentOwnership == null) return;
+            documentOwnership.Dispose();
+            documentOwnership = null;
+        }
+
+        private static string ActivatedResult(string path) { return "{\"activated\":true,\"path\":\"" + EscapeJson(path) + "\"}"; }
         private static string EscapeJson(string value) { return value.Replace("\\", "\\\\").Replace("\"", "\\\""); }
 
         public string SaveDocxFromBridge(string payload, string destinationPath)
@@ -128,16 +210,28 @@ namespace MiniDocx.Desktop
             }
         }
 
-        private static string WriteDocx(string payload, string destinationPath)
+        private string WriteDocx(string payload, string destinationPath)
         {
+            var absolutePath = DocumentOwnership.NormalizePath(destinationPath);
+            DocumentOwnership candidate = null;
+            if (!OwnsDocument(absolutePath) && !DocumentOwnership.TryAcquire(absolutePath, Handle, out candidate)) return ActivatedResult(absolutePath);
             var payloadPath = Path.Combine(Path.GetTempPath(), "neon-docx-" + Guid.NewGuid().ToString("N") + ".json");
             try
             {
                 File.WriteAllText(payloadPath, payload);
-                return RunWorker(string.Format("--write-docx \"{0}\" \"{1}\"", payloadPath, destinationPath));
+                var result = RunWorker(string.Format("--write-docx \"{0}\" \"{1}\"", payloadPath, absolutePath));
+                CommitDocument(candidate);
+                candidate = null;
+                return result;
+            }
+            catch
+            {
+                ReleaseUnloadedDocument();
+                throw;
             }
             finally
             {
+                if (candidate != null) candidate.Dispose();
                 if (File.Exists(payloadPath)) File.Delete(payloadPath);
             }
         }
@@ -316,9 +410,9 @@ namespace MiniDocx.Desktop
             return (string)owner.Invoke(new Func<string>(owner.InitialDocumentPathFromBridge));
         }
 
-        public void setWindowTitle(string documentPath)
+        public void setWindowTitle(string documentPath, bool isDirty)
         {
-            owner.Invoke(new Action<string>(owner.SetWindowTitleFromBridge), documentPath);
+            owner.Invoke(new Action<string, bool>(owner.SetWindowTitleFromBridge), documentPath, isDirty);
         }
 
         public string saveDocx(string payload, string destinationPath)

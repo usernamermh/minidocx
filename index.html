@@ -4,7 +4,12 @@
   <body>
     <main class="app-shell">
       <section class="controlbar" aria-label="文档控制">
+        <span id="document-state" class="document-state" data-state="saved" role="status" aria-live="polite">（已保存）</span>
         <label>样式 <select id="style-selector" aria-label="固定样式"></select></label>
+        <span class="color-anchor">
+          <button id="color-toggle" class="plain-button" type="button" aria-expanded="false" title="设置文本颜色">颜色</button>
+          <div id="color-panel" class="color-panel" hidden role="group" aria-label="文本颜色"></div>
+        </span>
         <div class="document-actions"><button id="open-docx-button" class="plain-button">打开</button><button id="open-docx-new-window-button" class="plain-button">在新窗口打开</button><button id="save-docx-button" class="accent-button">保存</button></div>
         <span class="control-divider"></span>
         <label>页面 <select id="page-preset"><option value="210x297">A4（210 × 297 mm）</option><option value="148x210">A5（148 × 210 mm）</option><option value="216x279">Letter（216 × 279 mm）</option><option value="custom">自定义</option></select></label>
